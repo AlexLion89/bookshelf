@@ -176,7 +176,7 @@
     <div id="me-count" class="count"></div></details>
     <div id="me-add" class="me-add" hidden>
       <input id="me-add-search" type="search" placeholder="Отметить другую книгу: «читаю» или «в план» — название или автор…" autocomplete="off">
-      <div id="me-add-suggest" class="suggest"></div>
+      <div id="me-add-suggest" class="suggest" aria-live="polite"></div>
     </div>
     <h3 id="me-reading-h" hidden>Сейчас читаю</h3>
     <div id="me-reading" class="list"></div>
@@ -235,6 +235,7 @@
 <dialog id="card"></dialog>
 <footer>Данные: BookMix, FantLab. Профили книг размечены с помощью ИИ и могут ошибаться.<br><span id="owner-link"></span></footer>
 <script src="suggest-transport.js"></script>
+<script src="reading-catalogs.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

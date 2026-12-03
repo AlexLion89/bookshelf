@@ -159,9 +159,11 @@ async function ghWrite(file, data, sha, message) {
 function applyOwner(data, path, b) {
   data = JSON.parse(JSON.stringify(data));
   if (path === "/me") {
-    if (!b.v) delete data[b.fantlab];
-    else data[b.fantlab] = { v: b.v, title: String(b.title || "").slice(0, 200), authors: (b.authors || []).slice(0, 5),
-      image: /^https:\/\/fantlab\.ru\//.test(b.image || "") ? b.image : null, from: b.from || null, date: b.date || today(), at: b.at || Date.now(),
+    const id = markKey(b), url = ReadingCatalogs.bookUrl(id, b.url);
+    if (!b.v) delete data[id];
+    else data[id] = { v: b.v, title: String(b.title || "").slice(0, 200), authors: (b.authors || []).slice(0, 5),
+      image: ReadingCatalogs.imageUrl(b.image), ...(b.key && url ? { url } : {}),
+      from: b.from || null, date: b.date || today(), at: b.at || Date.now(),
       ...(b.v === "не то" && WHY_NOT[b.why] ? { why: b.why } : {}), ...(b.v === "читал" && b.fin === 1 ? { fin: 1 } : {}) };
   } else if (path === "/fav") {
     data.on = data.on.filter(x => x !== b.id); data.off = data.off.filter(x => x !== b.id);
@@ -779,11 +781,17 @@ const WHY_NOT = { "жанр": "не мой жанр", "автор": "не мой
 const LATER_DAYS = 90;
 const localHidden = () => JSON.parse(localStorage.getItem("me-hidden") || "{}");
 const today = () => new Date().toISOString().slice(0, 10);
+const markKey = r => String(r.key ?? r.fantlab);
+const markedBook = (id, m) => ({ ...m, authors: m.authors || [],
+  ...(/^\d+$/.test(id) ? { fantlab: Number(id) } : { key: id }) });
 const markTime = m => m.at || Date.parse(m.date || "") || 0;   // старые отметки — без at, только с датой
 function setMarks(server) {
   state.marks = { ...server };
   for (const x of pending()) {
-    if (x.path === "/me") { if (x.body.v) state.marks[x.body.fantlab] = { ...x.body, date: today() }; else delete state.marks[x.body.fantlab]; }
+    if (x.path === "/me") {
+      const id = markKey(x.body);
+      if (x.body.v) state.marks[id] = { ...x.body, date: x.body.date || today() }; else delete state.marks[id];
+    }
     if (x.path === "/suggest/status" && x.body.fantlab) {
       if (x.body.v) state.marks[x.body.fantlab] = { v: x.body.v, title: x.body.title, authors: x.body.author ? [x.body.author] : [], from: x.body.from, date: today() };
       else delete state.marks[x.body.fantlab];
@@ -805,15 +813,16 @@ function migrateHidden() {
 // (так «следующей» в плане ставит тот же «план» заново, со свежим временем).
 function markRec(r, v, extra = {}, keep) {
   if (!haveGh()) return;
-  const was = state.marks[r.fantlab], next = was && was.v === v && !keep ? null : v;   // повторное нажатие снимает отметку
-  const body = { fantlab: r.fantlab, v: next, title: r.title, authors: r.authors, image: r.image || null, from: (r.friends || [])[0]?.from,
-    ...(next ? extra : {}), at: Date.now() };
-  if (next) state.marks[r.fantlab] = { ...body, date: today() }; else delete state.marks[r.fantlab];
+  const id = markKey(r), was = state.marks[id], next = was && was.v === v && !keep ? null : v;
+  const bookId = r.key ? { key: r.key, url: r.url } : { fantlab: r.fantlab };
+  const body = { ...bookId, v: next, title: r.title, authors: r.authors, image: r.image || null,
+    from: r.from || r.friends?.[0]?.from, ...(next ? extra : {}), date: today(), at: Date.now() };
+  if (next) state.marks[id] = body; else delete state.marks[id];
   renderMe();
   if (state.picks) renderPicks();
   if (document.getElementById("tab-dice").classList.contains("active")) renderDice();
   if (document.getElementById("tab-stats").classList.contains("active")) renderStats();
-  enqueue("/me", body, "me:" + r.fantlab);
+  enqueue("/me", body, "me:" + id);
 }
 // Дочитал: полка и оценки живут на BookMix — открыть там поиск книги, чтобы сразу поставить оценку, а здесь
 // отметить «читал» с fin: до понедельничного обновления книга видна как «дочитано, ждёт полки» и уже в счётчике года.
@@ -826,7 +835,7 @@ function finishRec(r) {
 // Дочитанное кнопкой «дочитал», которого ещё нет на полке: BookMix и разметка — раз в неделю.
 function waitingShelf() {
   return Object.entries(state.marks || {}).filter(([, m]) => m.v === "читал" && m.fin)
-    .map(([id, m]) => ({ fantlab: +id, ...m }))
+    .map(([id, m]) => markedBook(id, m))
     .filter(m => { const h = shelfMatch(m.title, (m.authors || [])[0], m.fantlab); return !(h && h.b); })
     .sort((a, b) => markTime(b) - markTime(a));
 }
@@ -862,7 +871,7 @@ function freeEl(b) {
 // карточка на телефоне выходила в полтора экрана. full === true — аннотация сразу (главная книга дня);
 // строго true, потому что .map(recEl) передаёт вторым аргументом индекс.
 function recEl(r, full) {
-  const fl = `https://fantlab.ru/work${r.fantlab}`, mark = state.marks[r.fantlab];
+  const id = markKey(r), url = ReadingCatalogs.bookUrl(id, r.url), mark = state.marks[id];
   const note = r.continues ? `Цикл «${r.continues}» у вас начат` : r.start ? `Цикл «${r.cycle}» — начать с «${r.start}»` : "";
   const why = r.why || r.why_auto || ((r.seeds || []).length ? "Советуют: " + r.seeds.slice(0, 3).join(", ") +
     ((r.near || []).length ? ". Близко к: " + r.near.slice(0, 3).join(", ") : "") : "");
@@ -885,7 +894,7 @@ function recEl(r, full) {
     r.image ? el("img", { src: r.image, alt: "", loading: "lazy", referrerpolicy: "no-referrer" })
             : coverEl({ title: r.title, authors: r.authors }, "thumb"),
     el("div", { class: "rec-main" },
-      el("div", { class: "t" }, el("a", { href: fl, target: "_blank", rel: "noopener" }, r.title)),
+      el("div", { class: "t" }, url ? el("a", { href: url, target: "_blank", rel: "noopener" }, r.title) : r.title),
       el("div", { class: "a" }, r.authors.join(", "), r.year ? `, ${r.year}` : "", r.type ? ` · ${r.type}` : "",
         r.fl_rating ? ` · FantLab ${r.fl_rating} (${r.fl_voters})` : ""),
       note ? el("div", { class: "ser" }, "📚 ", note) : null,
@@ -916,11 +925,10 @@ function meEmptyText(src) {
 // Книга, появившаяся на полке (прочитана и записана на BookMix), из этих списков уходит сама.
 function markedRecs(v) {
   const me = state.me || { fresh: [], continue: [] };
-  const all = new Map([...me.fresh, ...me.continue, ...(me.plan || [])].map(r => [r.fantlab, r]));
+  const all = new Map([...me.fresh, ...me.continue, ...(me.plan || [])].map(r => [markKey(r), r]));
   return Object.entries(state.marks).filter(([, m]) => m.v === v)
     .sort((a, b) => markTime(b[1]) - markTime(a[1]))   // свежее и поднятое «следующей» — первым
-    .map(([id, m]) => all.get(+id) || { fantlab: +id, title: m.title, authors: m.authors || [], image: m.image,
-      why_auto: m.from ? `Советует ${m.from}.` : null })
+    .map(([id, m]) => all.get(id) || markedBook(id, { ...m, why_auto: m.from ? `Советует ${m.from}.` : null }))
     .filter(r => { const h = shelfMatch(r.title, r.authors[0], r.fantlab); return !(h && h.b); });
 }
 // Отметка без обложки (книгу нашли поиском до того, как он стал сохранять обложку, или её нет в me.json) —
@@ -929,7 +937,7 @@ const coverAsked = new Set();
 function fillCovers() {
   const known = new Set([...(state.me ? [...state.me.fresh, ...state.me.continue, ...(state.me.plan || [])] : [])].filter(r => r.image).map(r => r.fantlab));
   for (const [id, m] of Object.entries(state.marks)) {
-    if (!KEEP.includes(m.v) || m.image || known.has(+id) || coverAsked.has(id)) continue;
+    if (!/^\d+$/.test(id) || !KEEP.includes(m.v) || m.image || known.has(+id) || coverAsked.has(id)) continue;
     coverAsked.add(id);
     flGet(`/work/${id}`).then(w => {
       const img = (w.image || "").split("?")[0];
@@ -948,9 +956,12 @@ function renderNowReading() {
   const box = document.getElementById("now-reading"), rs = markedRecs("читаю"), again = state.lib.filter(rereadingNow);
   box.hidden = !rs.length && !again.length;
   box.replaceChildren(el("span", { class: "nr-h" }, state.owner ? "📖 Сейчас читаю:" : "📖 Хозяин сейчас читает:"),
-    ...rs.map(r => el("a", { class: "nr-book", href: `https://fantlab.ru/work${r.fantlab}`, target: "_blank", rel: "noopener" },
-      r.image ? el("img", { src: r.image, alt: "", referrerpolicy: "no-referrer" }) : coverEl({ title: r.title, authors: r.authors }, "nr-cover"),
-      el("span", {}, el("b", {}, r.title), (r.authors || []).length ? el("span", { class: "meta" }, " — " + r.authors.join(", ")) : null))),
+    ...rs.map(r => {
+      const url = ReadingCatalogs.bookUrl(markKey(r), r.url);
+      return el(url ? "a" : "span", { class: "nr-book", ...(url ? { href: url, target: "_blank", rel: "noopener" } : {}) },
+        r.image ? el("img", { src: r.image, alt: "", referrerpolicy: "no-referrer" }) : coverEl({ title: r.title, authors: r.authors }, "nr-cover"),
+        el("span", {}, el("b", {}, r.title), r.authors.length ? el("span", { class: "meta" }, " — " + r.authors.join(", ")) : null));
+    }),
     ...again.map(b => el("a", { class: "nr-book", href: "#", onclick: e => { e.preventDefault(); openCard(b); } }, coverEl(b, "nr-cover"),
       el("span", {}, el("b", {}, b.title), el("span", { class: "meta" }, " — " + b.authors.join(", ") + " · 🔁 перечитываю")))));
 }
@@ -958,10 +969,10 @@ function renderNowReading() {
 // Нажатие на обложку раскрывает под рядом полную карточку с кнопками, повторное — сворачивает.
 function renderPlan(plan) {
   const box = document.getElementById("me-plan"), old = box.querySelector(".shelf-row"), x = old ? old.scrollLeft : 0;
-  if (!plan.some(r => r.fantlab === state.planOpen)) state.planOpen = null;
+  if (!plan.some(r => markKey(r) === state.planOpen)) state.planOpen = null;
   const row = el("div", { class: "shelf-row" }, ...plan.map(r => el("button", {
-    class: "tile shelf-tile" + (r.fantlab === state.planOpen ? " on" : ""), "aria-expanded": String(r.fantlab === state.planOpen),
-    onclick: () => { state.planOpen = state.planOpen === r.fantlab ? null : r.fantlab; renderPlan(plan); } },
+    class: "tile shelf-tile" + (markKey(r) === state.planOpen ? " on" : ""), "aria-expanded": String(markKey(r) === state.planOpen),
+    onclick: () => { const id = markKey(r); state.planOpen = state.planOpen === id ? null : id; renderPlan(plan); } },
   r.image ? el("img", { class: "tile-img", src: r.image, alt: "", loading: "lazy", referrerpolicy: "no-referrer" })
     : coverEl({ title: r.title, authors: r.authors }, "tile-img"),
   r === plan[0] && plan.length > 1 ? el("div", { class: "tile-y" }, "следующая") : null,
@@ -973,36 +984,69 @@ function renderPlan(plan) {
   const arrows = () => { prev.hidden = row.scrollLeft < 4; next.hidden = row.scrollLeft + row.clientWidth > row.scrollWidth - 4; };
   row.addEventListener("scroll", arrows, { passive: true });
   new ResizeObserver(arrows).observe(row);   // ряд рисуется и на скрытой вкладке — размеры появятся, когда её откроют
-  const open = plan.find(r => r.fantlab === state.planOpen);
+  const open = plan.find(r => markKey(r) === state.planOpen);
   box.replaceChildren(el("div", { class: "shelf" }, row, prev, next));
   if (open) box.append(recEl({ ...open, _next: open === plan[0] }));   // не первой — кнопка «⤒ следующей»
   row.scrollLeft = x;   // перерисовка (отметка, подтянутая обложка) не сбрасывает ряд в начало
   arrows();   // сразу, не дожидаясь ResizeObserver: он срабатывает на кадр позже, а в фоне вкладки — и того позже
 }
-// Отметить книгу, которой нет в рекомендациях: поиск по FantLab.
-let meAddTimer;
+// Поиск книг для «Читаю» и «В план». Каталоги отвечают независимо.
+let meAddTimer, meAddAbort;
 document.getElementById("me-add-search").addEventListener("input", e => {
-  const q = e.target.value.trim(), box = document.getElementById("me-add-suggest");
+  const input = e.target, q = input.value.trim().replace(/^[«“"]+|[»”"]+$/g, "").trim();
+  const box = document.getElementById("me-add-suggest");
   clearTimeout(meAddTimer);
-  if (q.length < 3) { box.replaceChildren(); return; }
+  meAddAbort?.abort();
+  meAddAbort = null;
+  box.replaceChildren();
+  if (q.length < 3) return;
+  const abort = meAddAbort = new AbortController();
   meAddTimer = setTimeout(async () => {
-    try {
-      const d = await flGet("/search-works?q=" + encodeURIComponent(q) + "&page=1");
-      const works = (d.matches || []).filter(m => ["novel", "story", "shortstory", "novella", "collection", "epic", "fairy-tale", "documental", "comix"].includes(m.name_eng)).slice(0, 8);
-      box.replaceChildren(...works.map(m => {
-        const pic = m.pic_edition_id || m.pic_edition_id_auto;
-        const r = { fantlab: m.work_id, title: m.rusname || m.name, authors: [m.all_autor_rusname || m.autor_rusname || ""].filter(Boolean),
-                    image: pic ? `https://fantlab.ru/images/editions/big/${pic}` : null };
+    const names = ReadingCatalogs.forQuery(q);
+    const results = Object.fromEntries(names.map(name => [name, []]));
+    let pending = names.length, failed = 0;
+    const render = () => {
+      if (meAddAbort !== abort) return;
+      const books = ReadingCatalogs.merge(results, q);
+      box.replaceChildren(...books.map(r => {
         const h = shelfMatch(r.title, r.authors[0], r.fantlab);
+        const id = markKey(r);
+        const existing = state.marks[id] ? [id, state.marks[id]] : Object.entries(state.marks)
+          .find(([key, m]) => ReadingCatalogs.sameBook(markedBook(key, m), r));
         return el("div", { class: "me-add-row" },
-          el("span", {}, r.title, " — ", r.authors.join(", "), m.year ? `, ${m.year}` : ""),
-          // Прочитанное уже на полке — в план его не поставить, он бы тут же исчез из списка.
-          h && h.b ? el("span", { class: "meta" }, "✓ уже на полке") : el("span", { class: "recbtns" }, ...KEEP.map(v => chip(MARK_BTN[v][0], "", () => {
-            markRec(r, v); e.target.value = ""; box.replaceChildren();
-          }))));
+          el("span", {}, r.title, r.authors.length ? " — " + r.authors.join(", ") : "", r.year ? ", " + r.year : "",
+            el("span", { class: "meta" }, " · " + r.catalogs.map(name => ReadingCatalogs.names[name]).join(", "))),
+          h?.b ? el("span", { class: "meta" }, "✓ уже на полке") : el("span", { class: "recbtns" }, ...KEEP.map(v =>
+            chip(MARK_BTN[v][0], "", () => {
+              markRec(existing ? markedBook(...existing) : r, v, {}, true);
+              meAddAbort = null;
+              abort.abort();
+              input.value = "";
+              box.replaceChildren();
+            }))));
       }));
-      if (!works.length) box.replaceChildren(el("div", { class: "fl" }, "на FantLab ничего не нашлось"));
-    } catch { box.replaceChildren(el("div", { class: "fl" }, "FantLab сейчас недоступен")); }
+      if (pending || !books.length) {
+        const status = pending ? "Ищу в каталогах…" : failed === names.length ? "Каталоги сейчас недоступны"
+          : failed ? "В доступных каталогах ничего не нашлось" : "Ничего не нашлось";
+        box.append(el("div", { class: "fl" }, status));
+      }
+    };
+    render();
+    const timeout = setTimeout(() => abort.abort(), 6500);
+    await Promise.all(names.map(async name => {
+      try {
+        const catalog = ReadingCatalogs.sources[name];
+        const response = await fetch(catalog.url(q), { signal: abort.signal });
+        if (!response.ok) throw new Error(String(response.status));
+        results[name] = catalog.parse(await response.json());
+      } catch {
+        failed++;
+      } finally {
+        pending--;
+        render();
+      }
+    }));
+    clearTimeout(timeout);
   }, 450);
 });
 
@@ -1055,7 +1099,7 @@ function renderMe() {
     : m.why ? `не то: ${WHY_NOT[m.why]}` : m.fin ? "дочитал" : m.v;
   box.querySelector("div").replaceChildren(...gone.sort((a, b) => markTime(b[1]) - markTime(a[1])).map(([id, m]) =>
     el("div", { class: "aw-row" }, `«${m.title}»`, (m.authors || []).length ? " — " + m.authors.join(", ") : "",
-      el("span", { class: "meta" }, ` · ${whyNote(m)} `), el("a", { href: "#", onclick: e => { e.preventDefault(); markRec({ fantlab: +id, ...m }, m.v); } }, "вернуть"))));
+      el("span", { class: "meta" }, ` · ${whyNote(m)} `), el("a", { href: "#", onclick: e => { e.preventDefault(); markRec(markedBook(id, m), m.v); } }, "вернуть"))));
 }
 
 // ---------- премии ----------
@@ -1318,10 +1362,10 @@ function recMood(r, mood) {
   const rule = DICE_MOOD[mood][2];
   return typeof rule === "function" ? rule(r) : (r.labels || []).some(l => rule.some(w => l.includes(w)));
 }
-function findRec(fl) {
+function findRec(id) {
   const me = state.me || {};
-  return [...(me.fresh || []), ...(me.continue || []), ...(me.plan || [])].find(r => r.fantlab === fl)
-    || (state.picks && state.picks.books[fl]) || markedRecs("план").find(r => r.fantlab === fl);
+  return [...(me.fresh || []), ...(me.continue || []), ...(me.plan || [])].find(r => markKey(r) === id)
+    || state.picks?.books[id] || markedRecs("план").find(r => markKey(r) === id);
 }
 function diceCandidates() {
   const on = diceSources(), mood = localStorage.getItem("dice-mood") || "", out = [], seen = new Set();
@@ -1333,12 +1377,14 @@ function diceCandidates() {
         out.push({ s: "lib", id: String(b.id), f: "lib" });
   }
   const add = (r, f) => {
-    if (!r || seen.has(r.fantlab)) return;
-    seen.add(r.fantlab);
-    if (f !== "plan" && state.marks[r.fantlab]) return;   // отмеченное — уже не сюрприз
+    if (!r) return;
+    const id = markKey(r);
+    if (seen.has(id)) return;
+    seen.add(id);
+    if (f !== "plan" && state.marks[id]) return;   // отмеченное — уже не сюрприз
     if (mood && !recMood(r, mood)) return;
     const h = shelfMatch(r.title, r.authors[0], r.fantlab);
-    if (!(h && h.b)) out.push({ s: "rec", id: String(r.fantlab), f });
+    if (!(h && h.b)) out.push({ s: "rec", id, f });
   };
   if (state.owner && on.has("plan")) markedRecs("план").forEach(r => add(r, "plan"));
   const me = state.me || { fresh: [], continue: [] };
@@ -1385,7 +1431,7 @@ function diceEl(x, main) {
     const b = state.lib.find(b => String(b.id) === x.id);
     return b && libEl(b, b => state.owner ? `Вы читали ${b.read ? dmy(b.read) : "давно"}` : `Хозяин полки поставил ${stars(b.rating)}${b.fav ? " и ❤" : ""}`);
   }
-  const r = findRec(+x.id);
+  const r = findRec(x.id);
   return r && recEl(r, main);
 }
 async function openDice() {
@@ -2662,7 +2708,7 @@ async function openFeedback() {
 // Сайт открывается из кэша своей версии (sw.js). Выкладка поднимает номер версии здесь и в sw.js; новая версия
 // ставится фоном и ждёт — плашка «Обновить» включает её (сообщение skip-waiting → смена Service Worker'а →
 // перезагрузка). Без Service Worker'а (тесты, старые браузеры) кнопка просто перезагружает страницу.
-const siteVer = "bookshelf-v70";
+const siteVer = "bookshelf-v71";
 let swReg = null, updating = false;
 const showUpdate = () => { document.getElementById("update-bar").hidden = false; };
 function applyUpdate() {
